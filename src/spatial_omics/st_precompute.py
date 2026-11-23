@@ -19,6 +19,10 @@ Usage (cwd = truncated_graphs/):
 
     (no mode)                  8um: buffer + diffusion
     --ablation                 diffusion only, all ABLATION_RESOLUTIONS
+    --mask-offset [--variant intissue]   mask edge moved by each of MASK_OFFSETS_UM: diffusion + border analysis
+                               (needs the main run's / --intissue-mask run's npz)
+    --intissue-mask            diffusion + border analysis with the pipeline's tissue footprint (n_counts > 0, holes
+                               and fragments < INTISSUE_MIN_AREA_UM2 filled/removed) as the mask (supplement)
     --image-mask               border analysis: raw bins inside the image mask, elbow vs. distance to the tissue
                                edge (main figures)
     --in-tissue                same on Space Ranger's in_tissue bins (supplement)
@@ -43,6 +47,7 @@ Writes to results/spatial_omics/st_reroll/:
                                     mask_row, mask_col
     {sample}_buffer.json            per-component elbow + BLADE thresholds
     {sample}_diffusion_{res}um.json quantify_diffusion_from_raw's result dict
+    {sample}_maskoffset.json        per mask offset: diffusion result + per-component elbow and window test
     {sample}_diffusion_8um.npz      mask, display image, and every raw bin's
                                     array_row/array_col/mask_row/mask_col/distance_um/n_counts
 """
@@ -80,6 +85,20 @@ ABLATION_RESOLUTIONS = {
     "visium_hd": [2.0, 8.0, 16.0],
     "stereo-seq": [2.0, 4.0, 8.0, 10.0, 16.0, 25.0],
 }
+# image mask: components whose mean counts per bin are below this fraction of the main tissue component's are
+# dropped (debris, glass-edge fragments; bosperrus.quantify_diffusion_from_raw's min_component_counts_fraction)
+MIN_COMPONENT_COUNTS_FRACTION = 0.05
+# in-tissue mask (--intissue-mask): pipeline footprint (in_tissue / tissue.gef bins with n_counts > 0) on the 8um
+# grid, holes filled and fragments removed below this area -- the image masks' defaults
+INTISSUE_MIN_AREA_UM2 = 50000.0
+# per mask variant: suffix of the npz / diffusion JSON, the border-analysis outputs and the mask-offset JSON
+MASK_VARIANTS = {
+    "image": {"npz": "_diffusion_8um.npz", "buffer": "_imagemask", "offset": "_maskoffset.json"},
+    "intissue": {"npz": "_intissuemask_diffusion_8um.npz", "buffer": "_intissuemask",
+                 "offset": "_intissuemask_maskoffset.json"},
+}
+# mask-edge offsets (um; > 0 = mask grown) for --mask-offset: up to two 8um bins either way
+MASK_OFFSETS_UM = [-16.0, -8.0, -4.0, 0.0, 4.0, 8.0, 16.0]
 DISPLAY_LONG_EDGE = 2000  # display image saved to the npz is block-averaged down to about this size
 
 
@@ -235,7 +254,8 @@ def run_diffusion(technology, path, mask_kwargs, resolution, return_data):
     """bosperrus.quantify_diffusion_from_raw at `resolution` um, logged; with return_data also the per-bin data."""
     _log(f"quantify_diffusion_from_raw({technology}, {resolution}um, mask_kwargs={mask_kwargs})")
     out = bosperrus.quantify_diffusion_from_raw(path, technology, resolution, mask_kwargs=mask_kwargs,
-                                                return_data=return_data)
+                                                return_data=return_data,
+                                                min_component_counts_fraction=MIN_COMPONENT_COUNTS_FRACTION)
     result = out[0] if return_data else out
     _log(f"  {result['best_fit_type']}: alpha={result['alpha']}, beta={result['beta']}, "
          f"perc_counts_outside={result['perc_counts_outside']:.3f}, n_bins={result['n_bins_total']:,}")
@@ -305,7 +325,7 @@ def distance_to_tissue_edge(raw, inside):
     return inside_px[r, c]
 
 
-def run_image_mask(sample):
+def run_image_mask(sample, variant="image"):
     """Border analysis of the main figures: run_buffer on the raw 8um bins inside the
     image-only tissue mask (distance to the mask == 0, exactly the mask used by
     quantify_diffusion_from_raw; read from the main run's {sample}_diffusion_8um.npz)
@@ -313,10 +333,12 @@ def run_image_mask(sample):
     distance to the edge of the whole image mask (cuts by the capture area are not a
     border), on bins within TISSUE_FIT_MAX_DISTANCE_UM. n_counts > 0, hole filling,
     components and BLADE as in run_buffer.
-    Writes {sample}_buffer_imagemask.json and {sample}_filtered_bins_imagemask.parquet."""
+    variant "intissue": the same on the --intissue-mask run's mask (pipeline footprint) instead.
+    Writes {sample}_buffer{_imagemask|_intissuemask}.json and {sample}_filtered_bins{...}.parquet."""
     import anndata
     row = SAMPLES.loc[sample]
-    npz_path = OUT_DIR / f"{sample}_diffusion_{RESOLUTION_UM:g}um.npz"
+    names = MASK_VARIANTS[variant]
+    npz_path = OUT_DIR / f"{sample}{names['npz']}"
     if not npz_path.exists():
         raise FileNotFoundError(f"{npz_path} missing -- run the main job for {sample} first")
     raw = np.load(npz_path)
@@ -331,23 +353,83 @@ def run_image_mask(sample):
     obs["distance_to_border"] = distance_to_tissue_edge(raw, inside)
     adata = anndata.AnnData(obs=obs)
     adata.uns["bosperrus"] = {"technology": row["technology"], "bin_size_um": RESOLUTION_UM, "path": str(row["path"])}
-    _log(f"{int(inside.sum()):,} raw bins inside the image mask "
+    _log(f"{int(inside.sum()):,} raw bins inside the {variant} mask "
          f"({int((obs['n_counts'] > 0).sum()):,} with counts)")
 
     filtered, buffer_json = run_buffer(sample, row["technology"], row["path"], adata=adata,
-                                     footprint=f"image_mask (distance to tissue edge, fit within "
+                                     footprint=f"{variant}_mask (distance to tissue edge, fit within "
                                                f"{TISSUE_FIT_MAX_DISTANCE_UM:g} um)",
                                      max_fit_distance_um=TISSUE_FIT_MAX_DISTANCE_UM)
-    # same 8um grid as the npz -> mask coordinates by (array_row, array_col) lookup
+    # same 8um grid as the npz -> mask coordinates by (array_row, array_col) lookup; always the image mask's pixel
+    # coordinates (also for the in-tissue variant), so the figures place every variant's bins on the same image
+    display = raw if variant == "image" else np.load(OUT_DIR / f"{sample}{MASK_VARIANTS['image']['npz']}")
     raw_index = pd.Series(np.arange(len(raw["array_row"])),
                           index=pd.MultiIndex.from_arrays([raw["array_row"], raw["array_col"]]))
     idx = raw_index.reindex(pd.MultiIndex.from_arrays([filtered["array_row"], filtered["array_col"]])).to_numpy()
     idx = idx.astype(np.int64)
-    filtered["mask_row"] = raw["mask_row"][idx].astype(np.float32)
-    filtered["mask_col"] = raw["mask_col"][idx].astype(np.float32)
-    filtered.to_parquet(OUT_DIR / f"{sample}_filtered_bins_imagemask.parquet")
-    (OUT_DIR / f"{sample}_buffer_imagemask.json").write_text(json.dumps(_jsonify(buffer_json), indent=1))
-    _log(f"wrote {sample} image-mask outputs to {OUT_DIR}")
+    filtered["mask_row"] = display["mask_row"][idx].astype(np.float32)
+    filtered["mask_col"] = display["mask_col"][idx].astype(np.float32)
+    filtered.to_parquet(OUT_DIR / f"{sample}_filtered_bins{names['buffer']}.parquet")
+    (OUT_DIR / f"{sample}_buffer{names['buffer']}.json").write_text(json.dumps(_jsonify(buffer_json), indent=1))
+    _log(f"wrote {sample} {variant}-mask outputs to {OUT_DIR}")
+
+
+def _bins_on_image(raw, selected):
+    """Raster on the image mask's pixel grid (display only): every pixel whose centre lies within half a bin of a
+    selected bin's centre along both axes -- the bins tile the plane, so neighbouring bins leave no gap (raw: the main
+    run's npz, bin centres in image-mask pixels)."""
+    shape, px = raw["mask"].shape, float(raw["mask_pixel_size_um"])
+    half = RESOLUTION_UM / 2 / px  # half a bin in pixels
+    k = int(np.ceil(half)) + 1
+    r0, c0 = raw["mask_row"][selected], raw["mask_col"][selected]
+    out = np.zeros(shape, dtype=bool)
+    for dr in range(-k, k + 1):
+        for dc in range(-k, k + 1):
+            r, c = np.floor(r0).astype(np.int64) + dr, np.floor(c0).astype(np.int64) + dc  # every pixel near the centre
+            ok = (np.abs(r - r0) <= half + 1e-9) & (np.abs(c - c0) <= half + 1e-9)
+            ok &= (r >= 0) & (r < shape[0]) & (c >= 0) & (c < shape[1])
+            out[r[ok], c[ok]] = True
+    return out
+
+
+def run_intissue_mask(sample):
+    """Counterpart of the main run's diffusion + --image-mask on the pipeline's own tissue call instead of the image:
+    mask = bins with n_counts > 0 among bosperrus.load_filtered's (Space Ranger in_tissue / SAW tissue.gef) on the
+    8um grid, holes < INTISSUE_MIN_AREA_UM2 filled and fragments below it removed. Distances outside it on the same
+    grid (8um per mask pixel), diffusion fit as in bosperrus.quantify_diffusion_from_raw, then run_image_mask on it.
+    Needs the main run's npz (raw bins). Writes {sample}_intissuemask_diffusion_8um.{npz,json} and the
+    run_image_mask outputs with suffix _intissuemask."""
+    from bosperrus.anndata_api import _fit_diffusion
+    from skimage.morphology import remove_small_holes, remove_small_objects
+    row = SAMPLES.loc[sample]
+    raw = np.load(OUT_DIR / f"{sample}_diffusion_{RESOLUTION_UM:g}um.npz")
+    adata = bosperrus.load_filtered(row["path"], row["technology"], RESOLUTION_UM)
+    on = adata.obs[adata.obs["n_counts"] > 0]
+    r0, c0 = int(raw["array_row"].min()), int(raw["array_col"].min())
+    shape = (int(raw["array_row"].max()) - r0 + 1, int(raw["array_col"].max()) - c0 + 1)
+    mask = np.zeros(shape, dtype=bool)
+    mask[on["array_row"].to_numpy() - r0, on["array_col"].to_numpy() - c0] = True
+    min_px = max(1, int(INTISSUE_MIN_AREA_UM2 / RESOLUTION_UM ** 2))
+    mask = remove_small_objects(remove_small_holes(mask, area_threshold=min_px), min_size=min_px)
+    mask_row = (raw["array_row"] - r0).astype(np.float32)
+    mask_col = (raw["array_col"] - c0).astype(np.float32)
+    distance_um = (ndimage.distance_transform_edt(~mask) * RESOLUTION_UM)[raw["array_row"] - r0, raw["array_col"] - c0]
+    result, _ = _fit_diffusion(distance_um, raw["n_counts"], RESOLUTION_UM)
+    result = {"sample": sample, "dataset_type": row["dataset_type"], "technology": row["technology"],
+              "mask": "intissue", **result, "mask_pixel_size_um": RESOLUTION_UM,
+              "mask_tissue_fraction": float(mask.mean()), "n_footprint_bins": int(len(on)),
+              "min_area_um2": INTISSUE_MIN_AREA_UM2}
+    _log(f"  in-tissue mask: {len(on):,} footprint bins -> {int(mask.sum()):,} mask bins; "
+         f"{result['perc_counts_outside']:.2f}% outside, decay {result['decay_length_um']}")
+    (OUT_DIR / f"{sample}_intissuemask_diffusion_{RESOLUTION_UM:g}um.json").write_text(
+        json.dumps(_jsonify(result), indent=1))
+    np.savez_compressed(
+        OUT_DIR / f"{sample}{MASK_VARIANTS['intissue']['npz']}", mask=mask, mask_pixel_size_um=RESOLUTION_UM,
+        array_row=raw["array_row"], array_col=raw["array_col"], mask_row=mask_row, mask_col=mask_col,
+        distance_um=distance_um.astype(np.float32), n_counts=raw["n_counts"],
+        mask_on_image=_bins_on_image(raw, mask[raw["array_row"] - r0, raw["array_col"] - c0]),
+    )
+    run_image_mask(sample, variant="intissue")
 
 
 def run_in_tissue(sample):
@@ -498,6 +580,66 @@ def run_blade_image_border(sample):
     _log(f"wrote {sample}: Jaccard (discarded) {jaccard:.3f}")
 
 
+def run_mask_offset(sample, variant="image"):
+    """Sensitivity to the placement of the image mask's edge: the edge is moved outward (offset > 0) or inward
+    (offset < 0) by each of MASK_OFFSETS_UM, as a shift of the signed distance to the edge of the main run's mask
+    (inside: distance to the tissue edge, outside: minus the distance to the mask), so sub-pixel offsets are exact
+    and the edge's shape is kept. Per offset: % counts outside and the diffusion fit (bosperrus's own fitting core
+    on the shifted outside distances) and the --image-mask border analysis (elbow + interior_window_test, no BLADE)
+    on the bins inside the shifted mask. Offset 0 reproduces the main and --image-mask runs.
+    variant "intissue": the same on the --intissue-mask run's mask. Writes {sample}{_maskoffset|
+    _intissuemask_maskoffset}.json."""
+    import anndata
+    from bosperrus.anndata_api import _fit_diffusion
+    row = SAMPLES.loc[sample]
+    raw = dict(np.load(OUT_DIR / f"{sample}{MASK_VARIANTS[variant]['npz']}"))
+    inside0 = raw["distance_um"] == 0
+    signed = -raw["distance_um"].astype(np.float64)
+    signed[inside0] = distance_to_tissue_edge(raw, inside0)
+    out = {"sample": sample, "dataset_type": row["dataset_type"], "mask": variant, "resolution_um": RESOLUTION_UM,
+           "mask_pixel_size_um": float(raw["mask_pixel_size_um"]), "offsets": {}}
+    for offset in MASK_OFFSETS_UM:
+        shifted = signed + offset
+        inside = shifted > 0
+        diffusion, _ = _fit_diffusion(np.where(inside, 0.0, -shifted), raw["n_counts"], RESOLUTION_UM)
+
+        obs = pd.DataFrame({
+            "array_row": raw["array_row"][inside].astype(np.int64),
+            "array_col": raw["array_col"][inside].astype(np.int64),
+            "n_counts": raw["n_counts"][inside].astype(np.float64),
+            "distance_to_border": shifted[inside],
+        })
+        obs.index = obs["array_row"].astype(str) + "_" + obs["array_col"].astype(str)
+        adata = anndata.AnnData(obs=obs)
+        adata.uns["bosperrus"] = {"technology": row["technology"], "bin_size_um": RESOLUTION_UM,
+                                  "path": str(row["path"])}
+        bosperrus.identify_analysis_buffer_from_filtered(
+            adata, min_component_size=MIN_COMPONENT_SPOTS, max_hole_area_um2=MAX_HOLE_AREA_UM2,
+            rising_only=True, max_fit_distance_um=TISSUE_FIT_MAX_DISTANCE_UM,
+        )
+        bosperrus.interior_window_test(adata, min_half_life_um=MIN_HALF_LIFE_UM)
+        components = adata.obs["components"].to_numpy()
+        per_component = {}
+        for label, info in adata.uns["analysis_buffer_fit"]["per_component"].items():
+            member = components == label
+            per_component[int(label)] = {
+                "n_bins": int(member.sum()),
+                **{k: info.get(k) for k in ("best_fit_type", "border_effect", "elbow_um", "p_value",
+                                            "significant", "buffer_dropped", "n_windows")},
+            }
+        out["offsets"][f"{offset:g}"] = {
+            "offset_um": offset, "n_bins_inside": int(inside.sum()),
+            **{k: diffusion[k] for k in ("best_fit_type", "alpha", "beta", "decay_length_um",
+                                         "perc_counts_outside", "n_bins_outside")},
+            "per_component": per_component,
+        }
+        elbows = [c["elbow_um"] for c in per_component.values() if c["significant"]]
+        _log(f"  offset {offset:+g} um: {diffusion['perc_counts_outside']:.2f}% outside, "
+             f"decay {diffusion['decay_length_um']}, {len(per_component)} components, significant elbows {elbows}")
+    (OUT_DIR / f"{sample}{MASK_VARIANTS[variant]['offset']}").write_text(json.dumps(_jsonify(out), indent=1))
+    _log(f"wrote {sample}{MASK_VARIANTS[variant]['offset']}")
+
+
 def run_ablation(sample):
     """Diffusion of one sample at every resolution in ABLATION_RESOLUTIONS (the main resolution only if missing)."""
     row = SAMPLES.loc[sample]
@@ -518,6 +660,11 @@ if __name__ == "__main__":
     parser.add_argument("sample", choices=list(SAMPLES.index))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--ablation", action="store_true")
+    mode.add_argument("--intissue-mask", action="store_true",
+                      help="diffusion + border analysis on the pipeline's tissue footprint (n_counts > 0) as mask "
+                           "(needs the main run's npz)")
+    mode.add_argument("--mask-offset", action="store_true",
+                      help="diffusion + border analysis with the image mask edge moved by each of MASK_OFFSETS_UM")
     mode.add_argument("--image-mask", action="store_true",
                       help="border analysis on the raw bins inside the image mask, distance to the tissue edge "
                            "(needs the main run's npz)")
@@ -528,16 +675,22 @@ if __name__ == "__main__":
     mode.add_argument("--tissue-edge", action="store_true",
                       help="tissue-edge elbow only (zero-count bins kept, no BLADE) at --resolution")
     parser.add_argument("--resolution", type=float, default=RESOLUTION_UM, help="with --tissue-edge: bin size (um)")
+    parser.add_argument("--variant", choices=list(MASK_VARIANTS), default="image",
+                        help="with --mask-offset: which mask (image, or the --intissue-mask run's)")
     args = parser.parse_args()
-    name = ("ablation" if args.ablation else "image-mask" if args.image_mask
+    name = ("ablation" if args.ablation else "mask-offset" if args.mask_offset
+            else "intissue-mask" if args.intissue_mask else "image-mask" if args.image_mask
             else "in-tissue" if args.in_tissue else "tissue-edge" if args.tissue_edge
             else "blade-image-border" if args.blade_image_border else "main")
     _log(f"=== {args.sample} ({name}) ===")
     if name == "image-mask":
         run_image_mask(args.sample)
+    elif name == "mask-offset":
+        run_mask_offset(args.sample, args.variant)
     elif name == "tissue-edge":
         run_tissue_edge(args.sample, args.resolution)
     else:
         {"ablation": run_ablation, "in-tissue": run_in_tissue, "blade-image-border": run_blade_image_border,
+         "intissue-mask": run_intissue_mask,
          "main": run_main}[name](args.sample)
     _log("done")
