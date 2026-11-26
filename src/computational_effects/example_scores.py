@@ -2,10 +2,9 @@
 Figure 3 column examples: per-cell scores of one MIBI-TOF image per measure,
 for the maps drawn above each measure column of figure_plotting/computational_effects/mibitof_fits.ipynb.
 
-The graph type per measure follows the text (NARRATIVE): the usual drop at the
-border (degree, rNN), the denser one-sided neighbourhoods at a fixed out-degree
-(clustering, kNN), the reversed effect of long Delaunay hull edges (closeness),
-and the deep reach of a global measure (betweenness, rNN).
+The graph type per measure follows the text (NARRATIVE): the pure loss of neighbours at the border on the
+per-cohort radius graph (degree; no spurious long edges), the denser one-sided neighbourhoods of squidpy's default
+kNN k=6 (clustering) and the reversed effect of the long hull edges of squidpy's uncut Delaunay (closeness).
 
 The image per measure shows a strong but typical effect: among images with at
 least MIN_CELLS cells whose best fit is not Constant and whose effect has the
@@ -21,15 +20,20 @@ Run:
 """
 import numpy as np
 import pandas as pd
-from bosperrus import Flow
-from bosperrus.distances import distance_to_convex_hull
-from compute_fits import RESULTS_DIR, _graph_kwargs, load_datasets, normalise_coords
+from compute_fits import (
+    PIXEL_SIZE_UM,
+    RESULTS_DIR,
+    load_datasets,
+    normalise_coords,
+    radii_for,
+    squidpy_adjacency,
+    squidpy_scores,
+)
 
 NARRATIVE = {
-    "degree": "rnn_k=10",
-    "betweenness": "rnn_k=10",
+    "degree": "radius_cohort_k=6",
+    "clustering": "knn_k=6",
     "closeness": "delaunay",
-    "clustering": "knn_k=10",
 }
 MIN_CELLS = 2000  # sparser images make poor maps
 EFFECT_QUANTILE = 0.9
@@ -53,17 +57,13 @@ def main():
     frames = []
     for measure, gt in NARRATIVE.items():
         dataset = pick_example(measure, gt)
+        radius_px, _ = radii_for({dataset: datasets[dataset]}, gt, all_datasets=datasets)
+        A = squidpy_adjacency(datasets[dataset], gt, PIXEL_SIZE_UM[dataset.split(":")[0]], radius_px[dataset])
+        scores, _, _ = squidpy_scores(A)
         coords = normalise_coords(datasets[dataset])
-        flow = Flow.from_coords(
-            coordinates=coords,
-            distance_fn=distance_to_convex_hull,
-            measures=[measure],
-            graph_type=gt.split("_")[0],
-            graph_kwargs=_graph_kwargs(gt, coords),
-        )
         frames.append(pd.DataFrame({"dataset": dataset, "node": range(len(coords)),
                                     "x": coords[:, 0], "y": coords[:, 1],
-                                    "measure": measure, "graph_type": gt, "score": flow.observations[measure].values}))
+                                    "measure": measure, "graph_type": gt, "score": scores[measure].values}))
         print(f"{measure}: {gt}, {dataset}")
     pd.concat(frames).to_csv(OUT_CSV, index=False)
     print(f"Saved {OUT_CSV}")
