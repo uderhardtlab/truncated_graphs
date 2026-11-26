@@ -8,7 +8,7 @@ How computational boundary effects depend on graph construction and centrality m
   example maps on top of the fits figure).
 - `imc_centrality.py` → `results/computational_effects/mibitof_fits/imc_centrality.csv` (per-cell degree/clustering/
   closeness on squidpy's IMC demo FOV, raw and corrected; bottom row of the fits figure; input `data/anndata/imc.h5ad`).
-- `edge_effects.py` (+ `border_effects_kNN_del.py`) → `results/computational_effects/edge_effects/`
+- `edge_effects.py` → `results/computational_effects/edge_effects/edge_classes.csv` (retained / new / lost edges after cropping, Figure 3 graph settings)
   (root causes: 𝒢(V′) ≠ 𝒢(V)|V′).
 
 Figures: `figure_plotting/computational_effects/` (`mibitof_fits.ipynb`, `edge_effects.ipynb`).
