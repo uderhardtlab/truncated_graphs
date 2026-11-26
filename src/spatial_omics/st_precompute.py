@@ -25,9 +25,7 @@ Usage (cwd = truncated_graphs/):
                                and fragments < INTISSUE_MIN_AREA_UM2 filled/removed) as the mask (supplement)
     --image-mask               border analysis: raw bins inside the image mask, elbow vs. distance to the tissue
                                edge (main figures)
-    --in-tissue                same on Space Ranger's in_tissue bins (supplement)
-    --blade-image-border       spots discarded by BLADE (in_tissue) vs. bosperrus (image border), Jaccard (needs
-                               --image-mask, --in-tissue and the interior windows)
+    --in-tissue                same on Space Ranger's in_tissue bins (their footprint outline in the demo figure)
     --tissue-edge --resolution R   elbow only (no BLADE) at any bin size, zero-count bins kept (resolution check)
 
 Every elbow fit is rising-only (bosperrus.RisingPiecewiseLinearFit) and uses only bins within
@@ -525,61 +523,6 @@ def run_tissue_edge(sample, resolution):
     _log(f"wrote {sample}{suffix} outputs to {OUT_DIR}")
 
 
-def run_blade_image_border(sample):
-    """Spots discarded by BLADE as published vs. by bosperrus, both on Space Ranger's in_tissue bins (the
-    --in-tissue run's footprint, components and BLADE buffer). bosperrus discards the in_tissue bins outside
-    the image mask, and those closer to the image tissue edge than the elbow of their image-mask component
-    (--image-mask run; nearest component) unless interior_window_test dropped that buffer (untested components keep
-    theirs). Jaccard index of the two discarded sets.
-    Writes {sample}_blade_imageborder.json and {sample}_bins_blade_imageborder.parquet."""
-    from scipy.spatial import cKDTree
-
-    raw = load_raw(sample, RESOLUTION_UM)
-    inside = raw["distance_um"] == 0
-    to_edge = np.zeros(len(inside))
-    to_edge[inside] = distance_to_tissue_edge(raw, inside)
-    raw_index = pd.Series(np.arange(len(inside)), index=pd.MultiIndex.from_arrays([raw["array_row"], raw["array_col"]]))
-
-    # image-mask components: elbow and window test (--image-mask run)
-    img = pd.read_parquet(OUT_DIR / f"{sample}_filtered_bins_imagemask.parquet")
-    img = img[~img["virtual"] & (img["components"] >= 0)]
-    img_info = json.loads((OUT_DIR / f"{sample}_buffer_imagemask.json").read_text())["per_component"]
-    comp_fit = {}
-    for label in img["components"].unique():
-        info = img_info[str(label)]
-        comp_fit[int(label)] = {"p_value": info["p_value"], "elbow_um": info["elbow_um"],
-                                "discards": bool(info["border_effect"] and not info["buffer_dropped"])}
-
-    # in_tissue bins (BLADE buffer from the --in-tissue run)
-    it = pd.read_parquet(OUT_DIR / f"{sample}_filtered_bins_intissue.parquet")
-    real = it[~it["virtual"] & (it["components"] >= 0)].copy()
-    real_index = pd.MultiIndex.from_arrays([real["array_row"], real["array_col"]])
-    idx = raw_index.reindex(real_index).to_numpy().astype(np.int64)
-    real["inside_image_mask"] = inside[idx]
-    real["distance_image_edge_um"] = to_edge[idx]
-    _, nearest = cKDTree(img[["array_row", "array_col"]].to_numpy()).query(real[["array_row", "array_col"]].to_numpy())
-    real["image_component"] = img["components"].to_numpy()[nearest]
-
-    bsp_discard = ~real["inside_image_mask"].to_numpy()
-    for label, entry in comp_fit.items():
-        if entry["discards"]:
-            member = (real["image_component"] == label).to_numpy()
-            bsp_discard[member] |= real["distance_image_edge_um"].to_numpy()[member] < entry["elbow_um"]
-    real["bosperrus_discard"] = bsp_discard
-
-    blade_discard = real["in_blade_buffer"].to_numpy()
-    union = int((blade_discard | bsp_discard).sum())
-    jaccard = int((blade_discard & bsp_discard).sum()) / union if union else np.nan
-    out = {"sample": sample, "jaccard_discarded": jaccard,
-           "n_in_tissue": int(len(real)), "n_discard_blade": int(blade_discard.sum()),
-           "n_discard_bosperrus": int(bsp_discard.sum()), "n_discard_both": int((blade_discard & bsp_discard).sum()),
-           "image_components": comp_fit}
-    (OUT_DIR / f"{sample}_blade_imageborder.json").write_text(json.dumps(_jsonify(out), indent=1))
-    real[["array_row", "array_col", "components", "image_component", "inside_image_mask", "distance_image_edge_um",
-          "in_blade_buffer", "bosperrus_discard"]].to_parquet(OUT_DIR / f"{sample}_bins_blade_imageborder.parquet")
-    _log(f"wrote {sample}: Jaccard (discarded) {jaccard:.3f}")
-
-
 def run_mask_offset(sample, variant="image"):
     """Sensitivity to the placement of the image mask's edge: the edge is moved outward (offset > 0) or inward
     (offset < 0) by each of MASK_OFFSETS_UM, as a shift of the signed distance to the edge of the main run's mask
@@ -670,8 +613,6 @@ if __name__ == "__main__":
                            "(needs the main run's npz)")
     mode.add_argument("--in-tissue", action="store_true",
                       help="border analysis on Space Ranger's in_tissue bins, distance to their footprint edge")
-    mode.add_argument("--blade-image-border", action="store_true",
-                      help="spots discarded by BLADE (in_tissue) vs. bosperrus (image border), Jaccard index")
     mode.add_argument("--tissue-edge", action="store_true",
                       help="tissue-edge elbow only (zero-count bins kept, no BLADE) at --resolution")
     parser.add_argument("--resolution", type=float, default=RESOLUTION_UM, help="with --tissue-edge: bin size (um)")
@@ -680,8 +621,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     name = ("ablation" if args.ablation else "mask-offset" if args.mask_offset
             else "intissue-mask" if args.intissue_mask else "image-mask" if args.image_mask
-            else "in-tissue" if args.in_tissue else "tissue-edge" if args.tissue_edge
-            else "blade-image-border" if args.blade_image_border else "main")
+            else "in-tissue" if args.in_tissue else "tissue-edge" if args.tissue_edge else "main")
     _log(f"=== {args.sample} ({name}) ===")
     if name == "image-mask":
         run_image_mask(args.sample)
@@ -690,7 +630,6 @@ if __name__ == "__main__":
     elif name == "tissue-edge":
         run_tissue_edge(args.sample, args.resolution)
     else:
-        {"ablation": run_ablation, "in-tissue": run_in_tissue, "blade-image-border": run_blade_image_border,
-         "intissue-mask": run_intissue_mask,
+        {"ablation": run_ablation, "in-tissue": run_in_tissue, "intissue-mask": run_intissue_mask,
          "main": run_main}[name](args.sample)
     _log("done")
