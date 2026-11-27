@@ -15,9 +15,17 @@ Detrending baselines (no saturation model): S - h(d) + median(S), with h a least
 ("linear") or a penalised cubic regression spline (P-spline, 40 equally spaced knots,
 second-difference penalty, lambda chosen by GCV) ("spline") of S vs. d.
 
-k-NN uses k = 5, 10, 15. r-NN uses, as in computational_effects/compute_fits.py, r = the mean distance to the
-k-th nearest neighbour (k = 5, 10, 15) on the whole point set, so it is density-matched to k-NN (mean degree ~k);
-the same r is used for the crop graph.
+Graph settings (GRAPH_TYPES) and measures (MEASURES) are those of the MIBI-TOF figure (section 4,
+computational_effects/compute_fits.py), with the same names:
+  delaunay               Delaunay, no pruning (squidpy default)
+  delaunay_giotto-auto   Delaunay without the edges longer than the upper boxplot whisker (Giotto default)
+  knn_k=6                k-NN with k = 6 (squidpy default; centralities on the undirected union)
+  knn_k=6_pct=95         the same without the directed edges longer than the 95th percentile of all directed
+                         edge lengths (squidpy's percentile=95, applied before the union)
+  radius_k=6             radius graph, r = mean distance to the 6th nearest neighbour on the whole point set
+                         (mean degree ~6, as radius_cohort_k=6); the same r is used for the crop graph
+Edge lengths for the cutoffs are geodesic. Until 2026-11-26 the benchmark used delaunay / delaunay_pruned /
+knn and rnn with k = 5, 10, 15 and five measures (results/archive/correction_benchmark_pre_section4_graphs/).
 
 Graphs are recomputed on the crop, as when a proximity graph is built on an imaged region.
 Delaunay on the crop uses a stereographic projection from the cap's antipode, i.e. the spherical
@@ -34,7 +42,14 @@ from time import time
 
 import numpy as np
 import pandas as pd
-from bosperrus import Flow, construct_graph
+from bosperrus import (
+    ConstantFit,
+    ExponentialSaturationFit,
+    Flow,
+    MichaelisMentenFit,
+    PiecewiseLinearFit,
+    construct_graph,
+)
 from bosperrus.centrality_measures import compute_centrality_measures
 from scipy.interpolate import BSpline
 from scipy.spatial import ConvexHull, Delaunay, cKDTree
@@ -50,9 +65,13 @@ NUMBER_OF_SERNS = 400
 RUN_SERN = True  # --no-sern: skip the surrogates (SERN columns NaN), e.g. to add cheap methods to an existing run
 N_JOBS = -1  # joblib: use all available cores on whatever machine this runs on
 N_OF_RUNS = 100
+# --fits: model set of the bosperrus fits (Flow.flow(fits=...)); "all" is the package default
+FIT_SETS = {"all": [ConstantFit, PiecewiseLinearFit, ExponentialSaturationFit, MichaelisMentenFit],
+            "smooth": [ConstantFit, ExponentialSaturationFit, MichaelisMentenFit]}
+FITS = FIT_SETS["all"]
 
-# same 5 measures as figure3's compute_fits.py (excludes "harmonic")
-MEASURES = ["degree", "pagerank", "betweenness", "closeness", "clustering"]
+# the three measures squidpy provides, as in the MIBI-TOF figure (section 4)
+MEASURES = ["degree", "closeness", "clustering"]
 CORRELATION_METHODS = {"pearson": pearsonr, "spearman": spearmanr}
 
 # "affected" = nearest quartile of crop nodes to the border, by distance_to_cap
@@ -63,7 +82,8 @@ CORRELATION_METHODS = {"pearson": pearsonr, "spearman": spearmanr}
 AFFECTED_QUANTILE = 0.25
 
 OUTPUT_DIR = "../results/correction_benchmark/sphere"
-NEIGHBOUR_COUNTS = [5, 10, 15]  # k-NN k; r-NN radius = mean distance to the k-th neighbour
+GRAPH_TYPES = ["delaunay", "delaunay_giotto-auto", "knn_k=6", "knn_k=6_pct=95", "radius_k=6"]
+K = 6  # k-NN k (squidpy default); radius graph: r = mean distance to the k-th neighbour
 
 
 def knn_radius(coords, k):
@@ -138,20 +158,32 @@ def _prune_long_edges(coords, edges):
     return {e for e, keep in zip(edges, length <= whisker, strict=True) if keep}
 
 
-def get_edge_list(coords, edge_type, k=None, r=None, pole=None):
-    """`pole`: for a crop, the cap antipode (only used by Delaunay); None for the full sphere."""
-    if edge_type in ("delaunay", "delaunay_pruned"):
+def _knn_percentile_edges(coords, k, pct):
+    """Directed k-NN edges (u, v) without those longer (geodesically) than the pct-th percentile of all n*k directed
+    edge lengths, as squidpy's spatial_neighbors(n_neighs=k, percentile=pct)."""
+    dist, idx = cKDTree(coords).query(coords, k=k + 1)  # column 0 is the point itself
+    length = 2 * np.arcsin(np.clip(dist[:, 1:] / 2, 0, 1))  # chord -> geodesic
+    keep = length <= np.percentile(length, pct)
+    u = np.repeat(np.arange(len(coords)), k)
+    return {(int(a), int(b)) for a, b in zip(u[keep.ravel()], idx[:, 1:].ravel()[keep.ravel()], strict=True)}
+
+
+def get_edge_list(coords, edge_type, r=None, pole=None):
+    """Edges of graph setting `edge_type` (GRAPH_TYPES). `r`: radius of radius_k=<k>; `pole`: for a crop, the cap
+    antipode (only used by Delaunay); None for the full sphere."""
+    if edge_type in ("delaunay", "delaunay_giotto-auto"):
         edges = _spherical_delaunay_edges(coords) if pole is None else _stereographic_delaunay_edges(coords, pole)
-        return _prune_long_edges(coords, edges) if edge_type == "delaunay_pruned" else edges
-    # For knn / rnn we can reuse bosperrus graph construction directly,
+        return _prune_long_edges(coords, edges) if edge_type == "delaunay_giotto-auto" else edges
+    # For k-NN / radius we can reuse bosperrus graph construction directly,
     # because in 3-D Euclidean space the ordering of Euclidean distances
     # equals the ordering of geodesic distances on the unit sphere.
-    if edge_type == "knn":
-        return construct_graph(coords, "knn", k=k)
-    elif edge_type == "rnn":
+    if edge_type == f"knn_k={K}":
+        return construct_graph(coords, "knn", k=K)
+    if edge_type == f"knn_k={K}_pct=95":
+        return _knn_percentile_edges(coords, K, 95)
+    if edge_type == f"radius_k={K}":
         return construct_graph(coords, "rnn", r=r)
-    else:
-        raise ValueError(f"Unknown edge type: {edge_type}")
+    raise ValueError(f"Unknown edge type: {edge_type}")
 
 
 def crop_cap(coords, cap_radius, rng=None, return_center=False):
@@ -182,7 +214,7 @@ def log_correction(distances, S, s):
     """BOSPERRUS additive correction of y = log1p(S / s), back-transformed to s * expm1(y_corr)."""
     bf = Flow.from_distances_and_scores(distances=distances.reset_index(drop=True),
                                         scores=pd.DataFrame({"y": np.log1p(S.to_numpy(float) / s)}))
-    bf.flow(score_names=["y"])
+    bf.flow(score_names=["y"], fits=FITS)
     return pd.Series(s * np.expm1(bf.observations["BOSPERRUS corrected y"].to_numpy()), index=S.index)
 
 
@@ -226,7 +258,9 @@ def detrend_correction(distances, S, kind):
 
 
 def get_bosperrus_corrections(crop_coords, edges, measures, distances, log_scales=None):
-    """Raw scores plus additive / multiplicative / log-variant corrections (one log column per entry of log_scales)."""
+    """Raw scores plus additive / multiplicative / log-variant corrections (one log column per entry of log_scales),
+    and per measure the winning model of the additive fit, the fraction of nodes a bosperrus buffer would remove
+    (fraction_not_converged: closer to the border than d_95, or the elbow) and the observed half-life (dicts)."""
     log_scales = LOG_SCALES if log_scales is None else log_scales
     scores = compute_centrality_measures(edges, N=len(crop_coords), measures=list(measures))
     bf = Flow.from_distances_and_scores(
@@ -238,7 +272,7 @@ def get_bosperrus_corrections(crop_coords, edges, measures, distances, log_scale
     # sub-sample) -- compute_centrality_measures already warns and just omits
     # it rather than raising, so only fit whatever actually came back instead
     # of the full requested `measures`.
-    bf.flow(score_names=list(scores.columns))
+    bf.flow(score_names=list(scores.columns), fits=FITS)
     for m in scores.columns:
         bf.observations[f"BOSPERRUS multiplicative {m}"] = multiplicative_correction(bf, m)
         S = bf.observations[m].astype(float)
@@ -247,7 +281,9 @@ def get_bosperrus_corrections(crop_coords, edges, measures, distances, log_scale
         for kind in DETREND_KINDS:
             bf.observations[f"{kind} detrended {m}"] = detrend_correction(bf.observations["distance_to_cap"], S, kind)
     bf.observations["degree"] = bf.observations["degree"].astype(int)
-    return bf.observations
+    info = {m: {"best_fit": type(f).__name__, "buffer_fraction": f.fraction_not_converged,
+                "half_life": f.observed_half_life} for m, f in bf.best_fits.items()}
+    return bf.observations, info
 
 
 def multiplicative_correction(bf, m):
@@ -282,14 +318,14 @@ def _corr(corr_fn, x, y, ok=None):
     return corr_fn(x[ok], y[ok]).statistic if ok.sum() > 2 else np.nan
 
 
-def process_coords(coords, edge_type, cap_radii, k=None, r=None, rng=None):
+def process_coords(coords, edge_type, cap_radii, r=None, rng=None):
     """One point set and graph type: global centralities, then per cap radius a crop, all corrections on the crop
     graph, and the correlation of each with the uncropped centralities (all crop nodes and the border-near
     quartile). Returns a DataFrame with one row per measure, correlation method and node subset."""
     N = len(coords)
 
     # --- global graph & centralities ---
-    global_edges = get_edge_list(coords, edge_type, k=k, r=r)
+    global_edges = get_edge_list(coords, edge_type, r=r)
     global_centralities = pd.DataFrame(
         compute_centrality_measures(global_edges, N, MEASURES)
     )
@@ -300,8 +336,8 @@ def process_coords(coords, edge_type, cap_radii, k=None, r=None, rng=None):
         crop, distances, center = crop_cap(coords, cap_radius, rng=rng, return_center=True)
         crop_coords = coords[crop]
 
-        local_edges = get_edge_list(crop_coords, edge_type, k=k, r=r, pole=-center)
-        BOSPERRUS_results = get_bosperrus_corrections(crop_coords, local_edges, measures, distances)
+        local_edges = get_edge_list(crop_coords, edge_type, r=r, pole=-center)
+        BOSPERRUS_results, best_fits = get_bosperrus_corrections(crop_coords, local_edges, measures, distances)
         if RUN_SERN:
             sern_median = get_sern_median(crop_coords, local_edges, measures)
         else:
@@ -391,6 +427,8 @@ def process_coords(coords, edge_type, cap_radii, k=None, r=None, rng=None):
                 correlations["original vs. SERN corrected on crop"] = rows["sern"]
                 correlations["on crop vs. SERN values"] = rows["crop_sern"]
                 correlations["n_excluded"] = rows["n_excluded"]
+                for col in ["best_fit", "buffer_fraction", "half_life"]:
+                    correlations[col] = [best_fits.get(m, {}).get(col) for m in cap_measures]
                 correlations["cap_radius"] = cap_radius
                 correlations["corr_method"] = corr_name
                 correlations["node_subset"] = subset_name
@@ -401,11 +439,13 @@ def process_coords(coords, edge_type, cap_radii, k=None, r=None, rng=None):
     return pd.concat(all_correlations)
 
 
-def main(n_runs=N_OF_RUNS, n=5000, n_surrogates=NUMBER_OF_SERNS, output_dir=OUTPUT_DIR, seed=None, run_sern=True):
+def main(n_runs=N_OF_RUNS, n=5000, n_surrogates=NUMBER_OF_SERNS, output_dir=OUTPUT_DIR, seed=None, run_sern=True,
+         fits="all"):
     """n_runs runs (seeds seed, seed + 1, ...): three point patterns x all graph types, one CSV per run."""
-    global NUMBER_OF_SERNS, RUN_SERN
+    global NUMBER_OF_SERNS, RUN_SERN, FITS
     NUMBER_OF_SERNS = n_surrogates
     RUN_SERN = run_sern
+    FITS = FIT_SETS[fits]
     os.makedirs(output_dir, exist_ok=True)
 
     for run in trange(n_runs):
@@ -423,40 +463,17 @@ def main(n_runs=N_OF_RUNS, n=5000, n_surrogates=NUMBER_OF_SERNS, output_dir=OUTP
         ]
 
         for coord_type, coords in coord_configs:
-            for edge_type in ["delaunay", "delaunay_pruned", "knn", "rnn"]:
-                base_kwargs = dict(
-                    coords=coords,
-                    edge_type=edge_type,
-                    cap_radii=[2],  # bigger cap only -- see jobs/correction_benchmark_sphere.sbatch
-                    rng=rng,
-                )
-
-                if edge_type in ("delaunay", "delaunay_pruned"):
-                    corr = process_coords(**base_kwargs)
-                    corr["graph_type"] = edge_type
-                    corr["coord_type"] = coord_type
-                    corr["n"] = n
-                    all_correlations.append(corr)
-
-                elif edge_type == "knn":
-                    for k in NEIGHBOUR_COUNTS:
-                        corr = process_coords(**base_kwargs, k=k)
-                        corr["k"] = k
-                        corr["graph_type"] = edge_type
-                        corr["coord_type"] = coord_type
-                        corr["n"] = n
-                        all_correlations.append(corr)
-
-                elif edge_type == "rnn":
-                    for k in NEIGHBOUR_COUNTS:
-                        r = knn_radius(coords, k)
-                        corr = process_coords(**base_kwargs, r=r)
-                        corr["k"] = k
-                        corr["radius"] = r
-                        corr["graph_type"] = edge_type
-                        corr["coord_type"] = coord_type
-                        corr["n"] = n
-                        all_correlations.append(corr)
+            for edge_type in GRAPH_TYPES:
+                r = knn_radius(coords, K) if edge_type.startswith("radius") else None
+                corr = process_coords(coords=coords, edge_type=edge_type,
+                                      cap_radii=[2],  # bigger cap only -- see jobs/correction_benchmark_sphere.sbatch
+                                      r=r, rng=rng)
+                corr["k"] = K if "k=" in edge_type else np.nan
+                corr["radius"] = r if r is not None else np.nan
+                corr["graph_type"] = edge_type
+                corr["coord_type"] = coord_type
+                corr["n"] = n
+                all_correlations.append(corr)
 
         out = pd.concat(all_correlations)
         out["seed"] = run_seed
@@ -489,6 +506,9 @@ if __name__ == "__main__":
                          help="Skip the SERN surrogates (SERN columns NaN). The crops are unchanged, since SERN "
                               "draws from the separate legacy global RNG. Used for the detrending-only run "
                               "(results/correction_benchmark/sphere_detrend/, merged by load_results.py).")
+    parser.add_argument("--fits", choices=list(FIT_SETS), default="all",
+                         help="bosperrus model set: all (package default) or smooth (without the piecewise linear "
+                              "model; results/correction_benchmark/sphere_smooth/, run with --no-sern)")
     args = parser.parse_args()
     main(n_runs=args.n_runs, n=args.n, n_surrogates=args.n_surrogates, output_dir=args.output_dir,
-         seed=args.seed, run_sern=not args.no_sern)
+         seed=args.seed, run_sern=not args.no_sern, fits=args.fits)

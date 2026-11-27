@@ -1,11 +1,10 @@
 """Paired statistics behind the sphere-benchmark violins (supplementary figure/table).
 
 Same data as the violins: Spearman correlation between the original (whole-sphere) and the cropped
-(corrected) scores, all nodes, graph types delaunay / knn / rnn, |rho|.
+(corrected) scores, all nodes, the five graph settings of sphere.GRAPH_TYPES, |rho|.
 
-Independent unit: one point set = (point pattern, seed), 3 patterns x 100 seeds = 300 per panel. The k-NN and
-r-NN graphs (k = 5, 10, 15; r-NN radius = mean distance to the k-th neighbour) are built on the same point set,
-so their per-graph differences are averaged within the point set before testing (the violins pool them).
+Independent unit: one point set = (point pattern, seed), 3 patterns x 100 seeds = 300 per panel (one graph per
+setting and point set since 2026-11-26; the averaging within a point set is kept for older runs with several k).
 
 For BOSPERRUS (additive; the log variant is not benchmarked) against each of raw, spline, linear and SERN,
 per graph type x measure, with delta = rho_BOSPERRUS - rho_other per point set:
@@ -34,8 +33,8 @@ from load_results import load_sphere
 from scipy.stats import wilcoxon
 
 RESULTS = Path(__file__).resolve().parents[2] / "results" / "correction_benchmark"
-GRAPHS = ["delaunay", "knn", "rnn"]
-MEASURES = ["betweenness", "closeness", "clustering", "degree", "pagerank"]
+GRAPHS = ["delaunay", "delaunay_giotto-auto", "knn_k=6", "knn_k=6_pct=95", "radius_k=6"]
+MEASURES = ["closeness", "clustering", "degree"]
 COLUMNS = {"original vs. on crop": "raw", "original vs. BOSPERRUS corrected on crop": "bosperrus",
            "original vs. linear detrended on crop": "linear",
            "original vs. spline detrended on crop": "spline", "original vs. SERN corrected on crop": "SERN"}

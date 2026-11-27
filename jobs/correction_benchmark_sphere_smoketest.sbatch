@@ -6,7 +6,9 @@
 # output never mixes into the real dataset used for the violin plots.
 # Submit from anywhere with (on tinyfat, no GPU needed):
 #   sbatch.tinyfat jobs/correction_benchmark_sphere_smoketest.sbatch
-#SBATCH --job-name=figure5-smoketest
+#SBATCH --job-name=sphere-smoketest
+#SBATCH --clusters=woody
+#SBATCH --partition=work
 #SBATCH --array=0-2
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=8G
@@ -21,7 +23,7 @@ set -euo pipefail
 cd "$SLURM_SUBMIT_DIR/src"
 echo "Smoke test (task $SLURM_ARRAY_TASK_ID) on $(hostname) with $SLURM_CPUS_PER_TASK cpus"
 pixi run python correction_benchmark/sphere.py \
-    --n-runs 1 \
+    --n-runs 1 --seed "$SLURM_ARRAY_TASK_ID" \
     --n 300 \
     --n-surrogates 10 \
     --output-dir ../results/correction_benchmark/smoketest

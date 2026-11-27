@@ -2,13 +2,14 @@
 Plotting code for figure_plotting/correction_benchmark/sphere_benchmark.ipynb (sphere benchmark figure).
 a-c: one example point set per pattern: uniform, von Mises-Fisher kappa = 1, mixture kappa = 1, 3, 5.
 d: the cropped cap on a sphere (kept points dark, removed light).
-e: violin plots comparing raw / detrended (linear, spline) / bosperrus-corrected (additive; sphere.py also
+e: violin plots (rows: measures, columns: graph settings) comparing
+raw / detrended (linear, spline) / bosperrus-corrected (additive; sphere.py also
 computes a log variant, not plotted) / SERN-corrected centralities against the uncropped ("original") sphere,
 as Spearman correlations over all crop nodes (sphere.py also writes Pearson and a border-near quartile subset;
-neither is plotted). Rows: Delaunay (stereographic projection, unpruned), k-NN, r-NN. A yellow star marks the
+neither is plotted). Columns: the five graph settings of section 4 (sphere.GRAPH_TYPES). A yellow star marks the
 method with the highest median correlation in each panel.
 f: BOSPERRUS minus raw, median Spearman correlation, uniform vs. clustered (kappa = 1 and
-kappa = 1, 3, 5 runs pooled), one block under each violin column.
+kappa = 1, 3, 5 runs pooled), one block per graph setting under its violin column.
 
 Data: results/correction_benchmark/sphere{,_detrend}/ (src/correction_benchmark/sphere.py).
 """
@@ -33,15 +34,17 @@ METHOD_PALETTE = {"raw": "grey", "linear": "#D9C27E", "spline": "#A8842A", "bosp
                   "SERN": "#E59EDD"}
 # raw first as the reference, then by overall average rank (best first)
 METHOD_ORDER = ["raw", "bosperrus", "spline", "linear", "SERN"]
-METHOD_LABELS = {"raw": "raw", "linear": "linear detr.", "spline": "spline detr.", "bosperrus": "bosperrus",
+METHOD_LABELS = {"raw": "Raw", "linear": "Linear detr.", "spline": "Spline detr.", "bosperrus": "bosperrus",
                  "SERN": "SERN"}
-ROW_ORDER = ["delaunay", "knn", "rnn"]
-ROW_LABELS = {"delaunay": "Delaunay", "knn": "$k$-NN", "rnn": "$r$-NN"}
+ROW_ORDER = ["delaunay", "delaunay_giotto-auto", "knn_k=6", "knn_k=6_pct=95", "radius_k=6"]
+# column labels, as in the MIBI-TOF figure
+ROW_LABELS = {"delaunay": "Delaunay,\nsquidpy default", "delaunay_giotto-auto": "Delaunay,\nGiotto default",
+              "knn_k=6": "k-NN, k=6", "knn_k=6_pct=95": "k-NN, k=6,\n95$^{th}$-percentile", "radius_k=6": "Radius"}
 TEXTWIDTH = (8.5 * 2.54 - 4.0) / 2.54  # letterpaper, 2 cm margins
 plt.rcParams.update({"pdf.fonttype": 42, "svg.fonttype": "none", "font.size": 6.5})
-MEASURE_LABELS = {"betweenness": "betweenness", "closeness": "closeness", "clustering": "clustering",
-                  "degree": "degree", "pagerank": "PageRank"}
-PATTERNS = {"uniform": ["uniform"], "clustered": ["kappa=1", "kappa=1,3,5"]}
+MEASURES = ["degree", "clustering", "closeness"]  # as in the MIBI-TOF figure
+MEASURE_LABELS = {"closeness": "Closeness", "clustering": "Clustering", "degree": "Degree"}
+PATTERNS = {"Uniform": ["uniform"], "Clustered": ["kappa=1", "kappa=1,3,5"]}
 CAP_RADIUS = 2.0  # as in sphere.py
 N_POINTS = 5000  # as in sphere.py
 HEAT_LIM = 0.1
@@ -55,11 +58,10 @@ METHODS = METHOD_ORDER
 N_SAMPLE = 200
 
 
-def load_data():
-    all_dfs = load_sphere(ROOT / "results" / "correction_benchmark")
-    all_dfs = all_dfs[all_dfs["measure"].isin(
-        ["betweenness", "degree", "closeness", "clustering", "pagerank"]
-    )].copy()
+def load_data(subdir="sphere"):
+    """subdir="sphere_smooth": bosperrus with the smooth models only (SERN from sphere/, see load_results)."""
+    all_dfs = load_sphere(ROOT / "results" / "correction_benchmark", subdir=subdir)
+    all_dfs = all_dfs[all_dfs["measure"].isin(MEASURES) & all_dfs["graph_type"].isin(ROW_ORDER)].copy()
 
     all_dfs = all_dfs.rename(columns={
         "original vs. on crop": "raw",
@@ -189,17 +191,18 @@ def pattern_gain(df, graph, measure, coords):
 
 
 def plot_pattern_heatmaps(axes, df):
-    """One 2 x 3 block per measure (rows: point pattern, columns: graph type), under its violin column."""
-    measures = sorted(df["measure"].unique())
-    for c, (ax, m) in enumerate(zip(axes, measures, strict=True)):
-        vals = np.array([[pattern_gain(df, g, m, coords) for g in ROW_ORDER] for coords in PATTERNS.values()])
+    """One 2 x 3 block per graph setting (rows: point pattern, columns: measure), under its violin column."""
+    measures = [m for m in MEASURES if m in set(df["measure"])]
+    for c, (ax, g) in enumerate(zip(axes, ROW_ORDER, strict=True)):
+        vals = np.array([[pattern_gain(df, g, m, coords) for m in measures] for coords in PATTERNS.values()])
         im = ax.imshow(vals, cmap="RdBu", vmin=-HEAT_LIM, vmax=HEAT_LIM, aspect="auto")
         for i in range(vals.shape[0]):
             for j in range(vals.shape[1]):
                 v = vals[i, j]
                 ax.text(j, i, f"{v:.2g}" if abs(v) >= 0.001 else "0", ha="center", va="center", fontsize=5,
                         color="white" if abs(v) > 0.6 * HEAT_LIM else "black")
-        ax.set_xticks(range(len(ROW_ORDER)), [ROW_LABELS[g] for g in ROW_ORDER], fontsize=5.5)
+        ax.set_xticks(range(len(measures)), [MEASURE_LABELS[m] for m in measures], fontsize=5.5, rotation=35,
+                      ha="right", rotation_mode="anchor")
         ax.set_yticks(range(len(PATTERNS)), list(PATTERNS) if c == 0 else [], fontsize=5.5)
         ax.tick_params(length=0)
     cax = axes[-1].inset_axes([1.06, 0, 0.06, 1])
@@ -208,10 +211,11 @@ def plot_pattern_heatmaps(axes, df):
 
 
 def plot_violins(axes, df):
-    measures = sorted(df["measure"].unique())
+    """Rows: measures, columns: graph settings."""
+    measures = [m for m in MEASURES if m in set(df["measure"])]
     rng = np.random.default_rng(42)
-    for r, g in enumerate(ROW_ORDER):
-        for c, m in enumerate(measures):
+    for r, m in enumerate(measures):
+        for c, g in enumerate(ROW_ORDER):
             ax = axes[r, c]
             subset = df[(df.graph_type == g) & (df.measure == m)][METHODS]
             long = subset.melt(var_name="method", value_name="correlation").dropna()
@@ -239,14 +243,17 @@ def plot_violins(axes, df):
             ax.set_ylim(-0.05, 1.12)
             ax.set_yticks([0, 0.5, 1])
             ax.set_xlabel("")
-            ax.set_ylabel(f"{ROW_LABELS[g]}\nSpearman $\\rho$" if c == 0 else "")
+            ax.set_ylabel("Spearman $\\rho$" if c == 0 else "", fontsize=6)
+            if c == 0:
+                ax.text(-0.5, 0.5, MEASURE_LABELS[m], transform=ax.transAxes, ha="center", va="center", rotation=90,
+                        fontsize=6.5)
             ax.spines[["top", "right"]].set_visible(False)
             ax.tick_params(labelsize=5.5, length=2)
             if c > 0:
                 ax.tick_params(labelleft=False)
             if r == 0:
-                ax.set_title(MEASURE_LABELS[m], fontsize=6.5, pad=7)
-            if r == len(ROW_ORDER) - 1:
+                ax.set_title(ROW_LABELS[g], fontsize=6.5, pad=8, linespacing=1.1)
+            if r == len(measures) - 1:
                 ax.set_xticks(range(len(METHOD_ORDER)), [METHOD_LABELS[mm] for mm in METHOD_ORDER], rotation=90,
                               fontsize=5.5)
             else:
@@ -256,16 +263,15 @@ def plot_violins(axes, df):
 def make_figure(all_dfs):
     df = all_dfs[(all_dfs["corr_method"] == "spearman") & (all_dfs["node_subset"] == "all")]
     from sphere import sample_uniform_on_unit_sphere, sample_von_mises_fisher
-    measures = sorted(df["measure"].unique())
+    measures = [m for m in MEASURES if m in set(df["measure"])]
 
-    fig = plt.figure(figsize=(TEXTWIDTH, TEXTWIDTH * 0.78))
-    outer = fig.add_gridspec(2, 1, height_ratios=[1, 3.3], hspace=0.08, left=0.085, right=0.9, top=0.97, bottom=0.03)
-
+    fig = plt.figure(figsize=(TEXTWIDTH, TEXTWIDTH * 0.88))
+    outer = fig.add_gridspec(2, 1, height_ratios=[1, 3.2], hspace=0.17, left=0.1, right=0.92, top=0.97, bottom=0.075)
     # a-d: point patterns and the crop
     top = GridSpecFromSubplotSpec(1, 4, outer[0], wspace=0.15)
     v = np.array([1.0, -1.0, 0.6])
     ax = fig.add_subplot(top[0])
-    plot_sphere(ax, sample_uniform_on_unit_sphere(N_POINTS, rng=np.random.default_rng(0)), v, "uniform")
+    plot_sphere(ax, sample_uniform_on_unit_sphere(N_POINTS, rng=np.random.default_rng(0)), v, "Uniform")
     for k, (kappas, seed) in enumerate([([1], 1), ([1, 3, 5], 4)], start=1):
         coords, centers = sample_vmf_with_centers(N_POINTS, kappas, np.random.default_rng(seed))
         assert np.allclose(coords, sample_von_mises_fisher(N_POINTS, kappas, rng=np.random.default_rng(seed)))
@@ -277,23 +283,23 @@ def make_figure(all_dfs):
             cand /= np.linalg.norm(cand, axis=1)[:, None]
             view = cand[np.argmax((cand @ mus.T).min(axis=1))]
         ax = fig.add_subplot(top[k])
-        title = "clustered, " + ", ".join(f"$\\kappa$ = {kk}" if i == 0 else str(kk) for i, kk in enumerate(kappas))
+        title = "Clustered, " + ", ".join(f"$\\kappa$ = {kk}" if i == 0 else str(kk) for i, kk in enumerate(kappas))
         plot_sphere(ax, coords, view, title,
                     centers=centers)
-    plot_crop_schematic(fig.add_subplot(top[3]), v, f"crop: cap of radius {CAP_RADIUS:.2g} rad")
+    plot_crop_schematic(fig.add_subplot(top[3]), v, f"Crop: cap of radius {CAP_RADIUS:.2g} rad")
     for k in range(4):
         fig.axes[k].text(-0.02, 1.0, "abcd"[k], transform=fig.axes[k].transAxes, fontsize=8, fontweight="bold",
                          va="top")
 
-    # e: violins, f: uniform vs. clustered gain under each violin column
-    bottom = GridSpecFromSubplotSpec(len(ROW_ORDER) + 2, len(measures), outer[1],
-                                     height_ratios=[1] * len(ROW_ORDER) + [0.95, 0.42], hspace=0.12, wspace=0.1)
-    axes = np.array([[fig.add_subplot(bottom[r, c]) for c in range(len(measures))] for r in range(len(ROW_ORDER))])
+    # e: violins (rows: measures, columns: graph settings), f: uniform vs. clustered gain under each column
+    bottom = GridSpecFromSubplotSpec(len(measures) + 2, len(ROW_ORDER), outer[1],
+                                     height_ratios=[1] * len(measures) + [0.75, 0.42], hspace=0.14, wspace=0.12)
+    axes = np.array([[fig.add_subplot(bottom[r, c]) for c in range(len(ROW_ORDER))] for r in range(len(measures))])
     plot_violins(axes, df)
-    axes[0, 0].text(-0.5, 1.1, "e", transform=axes[0, 0].transAxes, fontsize=8, fontweight="bold", va="bottom")
-    heat_axes = [fig.add_subplot(bottom[len(ROW_ORDER) + 1, c]) for c in range(len(measures))]
+    axes[0, 0].text(-0.62, 1.12, "e", transform=axes[0, 0].transAxes, fontsize=8, fontweight="bold", va="bottom")
+    heat_axes = [fig.add_subplot(bottom[len(measures) + 1, c]) for c in range(len(ROW_ORDER))]
     plot_pattern_heatmaps(heat_axes, df)
-    heat_axes[0].text(-0.5, 1.08, "f", transform=heat_axes[0].transAxes, fontsize=8, fontweight="bold", va="bottom")
-    heat_axes[0].text(-0.3, 1.08, "BOSPERRUS − raw, median Spearman $\\rho$, by point pattern",
+    heat_axes[0].text(-0.62, 1.12, "f", transform=heat_axes[0].transAxes, fontsize=8, fontweight="bold", va="bottom")
+    heat_axes[0].text(-0.3, 1.12, "bosperrus − raw, median Spearman $\\rho$, by point pattern",
                       transform=heat_axes[0].transAxes, fontsize=6.5, va="bottom")
     return fig

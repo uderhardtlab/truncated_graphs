@@ -4,6 +4,9 @@ detrending baselines from a --no-sern run of sphere.py with the same seeds, i.e.
 The detrending columns are only taken from sphere_detrend/ if sphere/ lacks them. The merge checks that
 raw and BOSPERRUS correlations agree between both runs. Rows may differ only where the node masks differ:
 sphere/ also excludes nodes that are NaN in every SERN surrogate, the --no-sern run cannot.
+
+load_sphere(..., subdir="sphere_smooth") reads a --no-sern run with another bosperrus model set instead and takes
+the SERN columns from sphere/ (SERN does not depend on the bosperrus fit; same seeds, so the same crops).
 """
 import glob
 from pathlib import Path
@@ -14,6 +17,7 @@ import pandas as pd
 DETREND_COLS = ["original vs. linear detrended on crop", "original vs. spline detrended on crop"]
 CHECK_COLS = ["original vs. on crop", "original vs. BOSPERRUS corrected on crop",
               "original vs. BOSPERRUS multiplicative on crop", "original vs. BOSPERRUS log on crop"]
+SERN_COLS = ["original vs. SERN corrected on crop", "on crop vs. SERN values"]
 KEYS = ["seed", "coord_type", "graph_type", "k", "radius", "cap_radius", "corr_method", "node_subset", "measure"]
 
 
@@ -21,11 +25,20 @@ def _read(directory):
     files = glob.glob(str(Path(directory) / "*.csv"))
     df = pd.concat(pd.read_csv(f).rename(columns={"Unnamed: 0": "measure"}) for f in files)
     df[["k", "radius"]] = df[["k", "radius"]].fillna(0)
+    df["radius"] = df["radius"].round(10)  # merge key: the CSVs can differ in the last printed digit
     return df.reset_index(drop=True)
 
 
-def load_sphere(results_dir, verbose=True):
+def load_sphere(results_dir, verbose=True, subdir="sphere"):
     """All sphere rows with every method's correlation column (see module docstring)."""
+    if subdir != "sphere":
+        df = _read(Path(results_dir) / subdir).drop(columns=SERN_COLS)
+        sern = _read(Path(results_dir) / "sphere")[KEYS + SERN_COLS]
+        merged = df.merge(sern, on=KEYS, how="left", validate="one_to_one", indicator=True)
+        missing = (merged.pop("_merge") != "both").sum()
+        if missing:
+            raise ValueError(f"{missing} {subdir}/ rows have no match in sphere/")
+        return merged
     df = _read(Path(results_dir) / "sphere")
     if all(c in df for c in DETREND_COLS):
         return df
