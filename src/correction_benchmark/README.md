@@ -9,6 +9,8 @@ Sphere ground truth: crop a cap, recompute the graph on the crop, correct, compa
 - `sphere.py --no-sern --output-dir ../results/correction_benchmark/sphere_allfits_nosern` → the same crops without
   SERN, with the winning model, buffer fraction and half-life per crop (`--fits smooth` drops the piecewise linear
   model; that run is archived, see notes).
+- `buffer_fraction.py` → `results/correction_benchmark/buffer_fraction.csv` (fraction of cap nodes a bosperrus buffer
+  would remove, from `sphere_allfits_nosern/`).
 - `sphere_paired_stats.py` → `results/correction_benchmark/sphere_paired_stats.csv` (supplementary figure).
 - `summarize.py` → `results/correction_benchmark/summary.csv` (`jobs/correction_benchmark_summarize.sbatch`).
 - `runtime_scaling.py` → `results/correction_benchmark/runtime_scaling/` (BOSPERRUS vs. SERN scaling).
