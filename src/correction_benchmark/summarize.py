@@ -23,8 +23,7 @@ def main():
     Writes ../results/correction_benchmark/summary.csv."""
     df = load_sphere("../results/correction_benchmark")
     df = df.rename(columns=COLS)
-    for c in COLS.values():
-        df[c] = df[c].abs()
+    # signed correlations (since 2026-11-30): a negative rho is a reversed ranking, not agreement
     rows = []
     for (cm, sub, g, m), x in df.groupby(["corr_method", "node_subset", "graph_type", "measure"]):
         row = {"corr": cm, "subset": sub, "graph": g, "measure": m, "n": len(x),

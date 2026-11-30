@@ -1,7 +1,8 @@
 """Paired statistics behind the sphere-benchmark violins (supplementary figure/table).
 
 Same data as the violins: Spearman correlation between the original (whole-sphere) and the cropped
-(corrected) scores, all nodes, the five graph settings of sphere.GRAPH_TYPES, |rho|.
+(corrected) scores, all nodes, the five graph settings of sphere.GRAPH_TYPES, signed rho
+(since 2026-11-30; before, |rho|, which counted SERN's negative correlations as positive).
 
 Independent unit: one point set = (point pattern, seed), 3 patterns x 100 seeds = 300 per panel (one graph per
 setting and point set since 2026-11-26; the averaging within a point set is kept for older runs with several k).
@@ -49,13 +50,12 @@ SEED = 0
 
 
 def load():
-    """The violins' data: Spearman, all nodes, |rho| (as figure_plotting/correction_benchmark)."""
+    """The violins' data: Spearman, all nodes, signed rho (as figure_plotting/correction_benchmark)."""
     df = load_sphere(RESULTS).rename(columns=COLUMNS)
     df = df[(df["corr_method"] == "spearman") & df["graph_type"].isin(GRAPHS) & df["measure"].isin(MEASURES)]
     if "node_subset" in df:
         df = df[df["node_subset"].fillna("all") == "all"]
     df = df.copy()
-    df[METHODS] = df[METHODS].abs()
     return df
 
 

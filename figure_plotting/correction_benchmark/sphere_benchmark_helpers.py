@@ -77,8 +77,7 @@ def load_data(subdir="sphere"):
 
     if "node_subset" not in all_dfs:
         all_dfs["node_subset"] = "all"
-    for col in METHODS:
-        all_dfs[col] = np.abs(all_dfs[col])
+    # signed correlations (since 2026-11-30); SERN is often negative
 
     all_dfs = all_dfs.reset_index(drop=True)
     all_dfs = all_dfs.iloc[all_dfs[METHODS].dropna(how="all").index]
@@ -240,8 +239,9 @@ def plot_violins(axes, df):
                 ax.plot(METHOD_ORDER.index(mm), 1.08, marker="*", ms=5, color=WINNER_COLOR,
                         markeredgewidth=0, clip_on=False, zorder=5)
 
-            ax.set_ylim(-0.05, 1.12)
-            ax.set_yticks([0, 0.5, 1])
+            ax.axhline(0, color="0.6", lw=0.4, zorder=0)
+            ax.set_ylim(-1.05, 1.12)
+            ax.set_yticks([-1, 0, 1])
             ax.set_xlabel("")
             ax.set_ylabel("Spearman $\\rho$" if c == 0 else "", fontsize=6)
             if c == 0:
