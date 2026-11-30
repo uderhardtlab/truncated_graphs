@@ -37,7 +37,6 @@ Each row scales symmetrically around 0 to the largest 97th-percentile |effect_st
 Data: results/computational_effects/mibitof_fits_squidpy/ (src/computational_effects/compute_fits.py,
 example_scores.py) and results/computational_effects/mibitof_fits/imc_centrality.csv (imc_centrality.py).
 """
-import colorsys
 import json
 from pathlib import Path
 
@@ -48,7 +47,7 @@ import pandas as pd
 from bosperrus.fit import ExponentialSaturationFit, MichaelisMentenFit, PiecewiseLinearFit
 from matplotlib import font_manager
 from matplotlib.collections import LineCollection
-from matplotlib.colors import to_rgb, to_rgba
+from matplotlib.colors import to_rgba
 from matplotlib.gridspec import GridSpec
 from matplotlib.lines import Line2D
 from scipy.stats import gaussian_kde, norm
@@ -85,9 +84,9 @@ FAMILIES = list(REPRESENTATIVE.keys())
 # A: title above each example map
 EXAMPLE_TITLE = {"radius_cohort_k=6": "Radius graph", "knn_k=6": "k-NN, k=6, squidpy", "delaunay": "Delaunay, squidpy"}
 # panel titles (after the bold letter)
-PANEL_TITLE = {"A": "Examples", "B": "Systematic boundary effects on proximity induced graphs",
-               "C": "IMC example, squidpy", "D": "Cell type specific positions",
-               "E": "Cell type specific closeness centrality"}
+PANEL_TITLE = {"A": "Examples", "B": "Systematic boundary effects on proximity-induced graphs",
+               "C": "IMC example, squidpy", "D": "Cell-type-specific positions",
+               "E": "Cell-type-specific closeness centrality"}
 LEGEND_ORDER = ["Piecewise Linear Fit", "Exponential Saturation Fit", "Michaelis-Menten Fit", "Constant Fit"]
 RESULTS = ROOT / "results" / "computational_effects" / "mibitof_fits_squidpy"
 IMC_CSV = ROOT / "results" / "computational_effects" / "mibitof_fits" / "imc_centrality.csv"
@@ -265,14 +264,8 @@ def cap(text):
     return text if not text or text.startswith(KEEP_CASE) else text[0].upper() + text[1:]
 
 
-def muted(color, sat=0.4, light=0.3):
-    """Desaturated, slightly lighter version of a colour (C-E use muted squidpy cell-type colours so they don't
-    compete with A-B)."""
-    h, li, sa = colorsys.rgb_to_hls(*to_rgb(color))
-    return colorsys.hls_to_rgb(h, li + (0.85 - li) * light, sa * sat)
-
-
 IMC_NEUTRAL = "#666666"  # E: raw/corrected markers
+IMC_DOT = "#999999"  # D: cell dots (no cell-type colours: the figure keeps colour for scores and fits)
 
 
 def relative_means(imc, measure, kind):
@@ -282,23 +275,26 @@ def relative_means(imc, measure, kind):
 
 
 def plot_imc(fig, gs_bottom, imc):
-    """IMC example: FOV map coloured by cell type (C); every cell's distance to the border with the cell type's
-    median (D); per-cell-type mean closeness raw vs. corrected (E). Cell types sorted by that median,
-    border-near on top. Returns the axes for the panel letters."""
+    """IMC example: FOV map coloured by raw closeness in the score colour map of A (C); every cell's distance to
+    the border with the cell type's median (D); per-cell-type mean closeness raw vs. corrected (E).
+    Cell types sorted by that median, border-near on top. Returns the axes for the panel letters."""
     order = imc.groupby("cell_type")["d"].median().sort_values()
     y = np.arange(len(order))[::-1]
     ypos = dict(zip(order.index, y, strict=True))
-    imc = imc.assign(color=imc["color"].map(muted))
     counts = imc["cell_type"].value_counts().loc[order.index]
     # distance relative to the longer FOV side, as the x axis of B
     side = max(np.ptp(imc["x"]), np.ptp(imc["y"]))
     d_rel = imc["d"] / side
 
-    ax_fov = fig.add_subplot(gs_bottom[0, 0])
-    ax_fov.scatter(imc["x"], imc["y"], c=imc["color"], s=1.2, lw=0, rasterized=True)
-    ax_fov.set_aspect("equal")
-    ax_fov.invert_yaxis()
-    ax_fov.axis("off")
+    # C: raw closeness in the score colour map of A, clipped to its 2nd-98th percentile (the correction is shown in E)
+    gs_c = gs_bottom[0, 0].subgridspec(3, 4, width_ratios=[0.05, 1.0, 0.07, 0.3], height_ratios=[0.08, 1, 0.08],
+                                       wspace=0.08, hspace=0)
+    ax_fov = fig.add_subplot(gs_c[1, 1])
+    cbar_gs = gs_c[1, 2].subgridspec(3, 1, height_ratios=[0.2, 0.6, 0.2])
+    plot_example(ax_fov, fig.add_subplot(cbar_gs[1, 0]),
+                 pd.DataFrame({"x": imc["x"], "y": imc["y"], "score": imc[f"{IMC_MEASURE}_raw"],
+                               "graph_type": "knn_k=6"}))
+    ax_fov.set_title(f"{cap(IMC_MEASURE)}, k-NN, k=6", fontsize=7, pad=3)
 
     ax_pos = fig.add_subplot(gs_bottom[0, 2])
     ax = fig.add_subplot(gs_bottom[0, 4], sharey=ax_pos)
@@ -318,7 +314,7 @@ def plot_imc(fig, gs_bottom, imc):
 
     rng = np.random.default_rng(0)  # vertical jitter of the cell dots
     jitter = rng.uniform(-0.28, 0.28, len(imc))
-    ax_pos.scatter(d_rel, imc["cell_type"].map(ypos) + jitter, c=imc["color"], s=0.8, lw=0, alpha=0.5,
+    ax_pos.scatter(d_rel, imc["cell_type"].map(ypos) + jitter, color=IMC_DOT, s=0.8, lw=0, alpha=0.5,
                    rasterized=True)
     ax_pos.vlines(order.values / side, y - 0.38, y + 0.38, color="#333333", lw=1.2)
     ax_pos.set_xlim(0, X_AXIS_MAX)
